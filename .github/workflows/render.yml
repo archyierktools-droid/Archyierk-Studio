@@ -1,0 +1,27 @@
+name: render
+on:
+  workflow_dispatch:
+    inputs:
+      idea:
+        description: Ide animasi
+        required: true
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+          pip install pillow
+      - name: Render
+        env:
+          IDEA: ${{ github.event.inputs.idea }}
+        run: python render.py
+      - name: Kirim ke Telegram
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+        run: |
+          curl -s -F chat_id="$CHAT_ID" -F video=@out.mp4 -F caption="Preview dari Archyierk" "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendVideo"

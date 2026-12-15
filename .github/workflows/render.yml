@@ -24,7 +24,7 @@ jobs:
           FAL_KEY: ${{ secrets.FAL_KEY }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
-        run: python archyierk-1.py
+        run: python "archyierk-1.py"
       - name: Kirim video ke Telegram
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}

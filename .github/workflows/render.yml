@@ -6,17 +6,24 @@ on:
         description: Topic
         required: true
       lang:
-        description: Language (en or id)
         default: en
       voice:
-        description: Voice (guy, andrew, ryan)
         default: guy
       theme:
-        description: Theme (board, chalk, neon, sunset)
         default: board
       length:
-        description: Length in seconds
         default: "45"
+      mode:
+        description: full, plan or render
+        default: full
+      title:
+        default: ""
+      script:
+        default: ""
+      note:
+        default: ""
+      avoid:
+        default: ""
 jobs:
   render:
     runs-on: ubuntu-latest
@@ -27,19 +34,25 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-dejavu-core
           pip install pillow edge-tts
-      - name: Render
+      - name: Run studio
         env:
           IDEA: ${{ github.event.inputs.idea }}
           VLANG: ${{ github.event.inputs.lang }}
           VOICE: ${{ github.event.inputs.voice }}
           THEME: ${{ github.event.inputs.theme }}
           LENGTH: ${{ github.event.inputs.length }}
+          MODE: ${{ github.event.inputs.mode }}
+          TITLE: ${{ github.event.inputs.title }}
+          SCRIPT: ${{ github.event.inputs.script }}
+          NOTE: ${{ github.event.inputs.note }}
+          AVOID: ${{ github.event.inputs.avoid }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
         run: python studio.py
       - name: Send video to Telegram
+        if: hashFiles('out.mp4') != ''
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}

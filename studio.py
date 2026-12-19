@@ -1,0 +1,1123 @@
+import os, re, json, math, random, array, wave, subprocess, time, urllib.request, urllib.parse
+from PIL import Image, ImageDraw, ImageFont, ImageChops
+
+W, H, FPS, S = 720, 1280, 24, 2
+GY = 1010
+FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+INK = (38, 34, 52)
+
+TOPIC = (os.environ.get("IDEA") or "").strip() or "Why do we dream?"
+VLANG = "id" if (os.environ.get("VLANG") or "en").strip().lower() == "id" else "en"
+VOICE_KEY = (os.environ.get("VOICE") or "guy").strip().lower()
+THEME_KEY = (os.environ.get("THEME") or "board").strip().lower()
+try:
+    LENGTH = int(os.environ.get("LENGTH") or 45)
+except ValueError:
+    LENGTH = 45
+LENGTH = min(75, max(20, LENGTH))
+NSEG = max(4, min(12, round(LENGTH / 5.5)))
+MODE = (os.environ.get("MODE") or "full").strip().lower()
+PRESET_TITLE = (os.environ.get("TITLE") or "").strip()
+PRESET_SCRIPT = [l.strip() for l in (os.environ.get("SCRIPT") or "").split("\n") if l.strip()]
+NOTE = (os.environ.get("NOTE") or "").strip().lower()
+AVOID = (os.environ.get("AVOID") or "").strip()
+NOTE_TEXT = {
+    "angle": "Take a completely different angle and structure than any previous version%s." % ((" (previous title: %s)" % AVOID) if AVOID else ""),
+    "funny": "Make it funnier and more playful with light humor and fun comparisons, while staying accurate.",
+    "simple": "Explain it like the viewer is 12 years old: simpler words, shorter sentences, everyday examples.",
+    "detail": "Go deeper with more specific details and concrete examples, but keep it easy to follow.",
+}.get(NOTE, "")
+
+VOICES = {
+    "guy": ("en-US-GuyNeural", "-6Hz", "-3%"),
+    "andrew": ("en-US-AndrewMultilingualNeural", "-4Hz", "-2%"),
+    "ryan": ("en-GB-RyanNeural", "-4Hz", "-2%"),
+    "ardi": ("id-ID-ArdiNeural", "-8Hz", "-3%"),
+}
+if VLANG == "id":
+    VOICE_KEY = "ardi"
+VOICE = VOICES.get(VOICE_KEY, VOICES["guy"])
+
+THEMES = {
+    "board": dict(top=(226, 236, 250), bot=(190, 210, 238), floor=(166, 188, 220), panel=(255, 255, 255), edge=(40, 52, 84),
+                  text=(30, 40, 70), accent=(255, 128, 60), accent2=(52, 120, 246), shadow=(130, 150, 190), shirt=(52, 120, 246)),
+    "chalk": dict(top=(44, 72, 62), bot=(26, 46, 40), floor=(20, 36, 31), panel=(34, 54, 48), edge=(214, 204, 174),
+                  text=(246, 245, 232), accent=(255, 222, 110), accent2=(255, 140, 170), shadow=(10, 20, 16), shirt=(255, 140, 170)),
+    "neon": dict(top=(24, 18, 56), bot=(46, 24, 82), floor=(18, 12, 42), panel=(32, 28, 70), edge=(90, 230, 255),
+                 text=(240, 244, 255), accent=(255, 70, 200), accent2=(90, 230, 255), shadow=(8, 4, 24), shirt=(255, 70, 200)),
+    "sunset": dict(top=(255, 208, 162), bot=(250, 150, 150), floor=(214, 124, 124), panel=(255, 248, 236), edge=(120, 60, 100),
+                   text=(70, 40, 70), accent=(124, 58, 237), accent2=(236, 72, 153), shadow=(168, 90, 100), shirt=(124, 58, 237)),
+}
+T = THEMES.get(THEME_KEY, THEMES["board"])
+
+ICONS = ("lightbulb", "brain", "globe", "clock", "atom", "book", "gear", "heart", "rocket", "magnifier",
+         "chart", "question", "check", "star")
+ACTIONS = ("point", "explain", "think", "surprised", "celebrate")
+LNAME = "casual, natural spoken Indonesian" if VLANG == "id" else "natural, conversational English"
+SYS = "You are part of an AI educational video studio called Archyierk. Reply ONLY with valid JSON and nothing else."
+
+
+# =============== alat umum ===============
+def notify(text):
+    print(text, flush=True)
+    tok, cid = os.environ.get("TELEGRAM_TOKEN"), os.environ.get("CHAT_ID")
+    if not tok or not cid:
+        return
+    try:
+        data = urllib.parse.urlencode({"chat_id": cid, "text": text}).encode()
+        urllib.request.urlopen("https://api.telegram.org/bot%s/sendMessage" % tok, data, timeout=20)
+    except Exception as e:
+        print("notify failed:", type(e).__name__)
+
+
+def parse_json(txt):
+    txt = re.sub(r"```(?:json)?", "", txt).strip()
+    a, b = txt.find("{"), txt.rfind("}")
+    return json.loads(txt[a:b + 1])
+
+
+def ask(prompt, tokens=3000):
+    ak = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+    if ak:
+        for model in ("claude-haiku-5-5", "claude-sonnet-5-5"):
+            try:
+                body = json.dumps({"model": model, "max_tokens": tokens, "system": SYS,
+                                   "messages": [{"role": "user", "content": prompt}]}).encode()
+                req = urllib.request.Request("https://api.anthropic.com/v1/messages", body,
+                                             {"x-api-key": ak, "anthropic-version": "2023-06-01",
+                                              "content-type": "application/json"})
+                r = json.load(urllib.request.urlopen(req, timeout=120))
+                return parse_json(r["content"][0]["text"])
+            except Exception as e:
+                print("claude failed:", model, type(e).__name__, getattr(e, "code", ""))
+    gk = os.environ.get("GEMINI_API_KEY", "").strip()
+    if gk:
+        for model in ("gemini-flash-latest", "gemini-2.0-flash"):
+            try:
+                url = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s" % (model, gk)
+                body = json.dumps({"contents": [{"parts": [{"text": SYS + "\n\n" + prompt}]}],
+                                   "generationConfig": {"responseMimeType": "application/json"}}).encode()
+                req = urllib.request.Request(url, body, {"Content-Type": "application/json"})
+                r = json.load(urllib.request.urlopen(req, timeout=120))
+                return parse_json(r["candidates"][0]["content"]["parts"][0]["text"])
+            except Exception as e:
+                print("gemini failed:", model, type(e).__name__, getattr(e, "code", ""))
+    return None
+
+
+def run(cmd):
+    return subprocess.run(cmd, check=True, capture_output=True, timeout=900)
+
+
+def dur_of(path):
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of",
+                        "default=nw=1:nk=1", path], capture_output=True, text=True)
+    return float(r.stdout.strip())
+
+
+def silence(path, secs):
+    run(["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", "%.3f" % secs,
+         "-c:a", "pcm_s16le", path])
+
+
+# =============== pelajaran contoh (cadangan) ===============
+SAMPLE = {
+    "title": "Why Do We Dream?",
+    "caption": "Your brain is busier at night than you think. #science #dreams #learnontiktok #psychology #didyouknow",
+    "segments": [
+        {"text": "You spend roughly six years of your life dreaming, yet nobody fully knows why.", "action": "surprised",
+         "aid": {"type": "stat", "number": "6 years", "label": "spent dreaming in a lifetime"}},
+        {"text": "Most vivid dreams happen in REM sleep, when your brain is nearly as active as when you're awake.", "action": "explain",
+         "aid": {"type": "icon", "icon": "brain", "label": "REM sleep"}},
+        {"text": "Scientists have a few big ideas, and the most popular one is that dreams help sort your memories.", "action": "point",
+         "aid": {"type": "bullets", "title": "Top theories", "items": ["Memory sorting", "Emotion processing", "Brain maintenance"]}},
+        {"text": "While you sleep, your brain replays the day and decides what to keep and what to forget.", "action": "point",
+         "aid": {"type": "steps", "items": ["Learn something", "Sleep and replay", "Memory gets stored"]}},
+        {"text": "Dreams may also help you process emotions, which could be why stress shows up in them.", "action": "think",
+         "aid": {"type": "icon", "icon": "heart", "label": "Emotions"}},
+        {"text": "Another idea says dreaming is your brain's nightly cleanup crew at work.", "action": "explain",
+         "aid": {"type": "compare", "left": {"title": "Awake", "text": "Brain collects new data"},
+                 "right": {"title": "Asleep", "text": "Brain sorts and cleans up"}}},
+        {"text": "So the next time you wake up from a strange dream, remember your brain was busy working for you.", "action": "celebrate",
+         "aid": {"type": "icon", "icon": "lightbulb", "label": "A busy brain"}},
+        {"text": "Follow for more quick science.", "action": "celebrate",
+         "aid": {"type": "icon", "icon": "star", "label": "Follow for more"}},
+    ],
+}
+
+
+# =============== PEKERJA 0: CREATIVE DIRECTOR ===============
+def director(topic):
+    p = """You are the Creative Director of an educational short-video studio.
+Topic: %s
+Audience: curious teens and adults on TikTok. Plan a clear, accurate explainer of about %d seconds in %s.
+%s
+Return JSON: {"title":"catchy title, max 6 words","hook":"one sentence that creates curiosity","key_points":["3 to 4 accurate key points"],"takeaway":"one sentence"}""" % (
+        topic, LENGTH, LNAME, NOTE_TEXT)
+    b = ask(p, 1200)
+    try:
+        return {"title": str(b["title"])[:48], "hook": str(b["hook"]), "key_points": [str(x) for x in b["key_points"]][:5],
+                "takeaway": str(b.get("takeaway", "")), "ai": True}
+    except Exception:
+        return {"title": topic[:48], "hook": topic, "key_points": [], "takeaway": "", "ai": False}
+
+
+# =============== PEKERJA 1: PENULIS NASKAH ===============
+def writer(brief, feedback=""):
+    p = """You are the Script Writer for a short educational video, narrated by ONE storyteller voice.
+Title: %s
+Hook idea: %s
+Key points: %s
+Takeaway: %s
+%s
+Write exactly %d narration segments in %s. Rules: each segment max 16 words, spoken style like a smart friend explaining something fascinating (not stiff, not formal, no jargon without explaining it), the first segment is the hook, the last segment is a short takeaway or friendly call to follow. Facts must be accurate and not exaggerated. No emojis, no hashtags, no stage directions.
+%s
+Return JSON: {"segments":[{"text":"..."}]}""" % (
+        brief["title"], brief["hook"], "; ".join(brief["key_points"]), brief["takeaway"], NOTE_TEXT, NSEG, LNAME,
+        ("Fix these issues from the QC review: " + feedback) if feedback else "")
+    b = ask(p, 2500)
+    try:
+        segs = [str(s["text"]).strip()[:160] for s in b["segments"] if str(s.get("text", "")).strip()]
+        if len(segs) >= 3:
+            return segs[:12]
+    except Exception:
+        pass
+    return None
+
+
+# =============== PEKERJA 2: STORYBOARD ===============
+def storyboard(brief, texts):
+    listing = "\n".join("%d. %s" % (i + 1, t) for i, t in enumerate(texts))
+    p = """You are the Storyboard Artist. For each narration segment choose a visual aid shown on a presentation board and the host's action.
+Segments:
+%s
+Aid types (vary them, do not repeat the same type more than twice in a row):
+- {"type":"bullets","title":"max 3 words","items":["max 5 words","..."]} 2 to 4 items
+- {"type":"icon","icon":"one of: %s","label":"max 3 words"}
+- {"type":"stat","number":"e.g. 70%% or 8 hours or 3x","label":"max 6 words"}
+- {"type":"steps","items":["max 5 words","..."]} 2 to 4 items
+- {"type":"compare","left":{"title":"max 2 words","text":"max 6 words"},"right":{"title":"max 2 words","text":"max 6 words"}}
+Host actions: %s. Write all board text in %s.
+Return JSON: {"shots":[{"aid":{...},"action":"..."}]} with exactly %d items in order.""" % (
+        listing, ", ".join(ICONS), ", ".join(ACTIONS), LNAME, len(texts))
+    b = ask(p, 3000)
+    shots = []
+    for i, t in enumerate(texts):
+        try:
+            sh = b["shots"][i]
+            aid = clean_aid(sh["aid"])
+            act = sh.get("action") if sh.get("action") in ACTIONS else ACTIONS[i % len(ACTIONS)]
+        except Exception:
+            aid, act = None, ACTIONS[i % len(ACTIONS)]
+        if aid is None:
+            aid = {"type": "icon", "icon": ICONS[(i * 3) % len(ICONS)], "label": ""}
+        shots.append({"text": t, "aid": aid, "action": act})
+    return shots
+
+
+def clean_aid(a):
+    t = a.get("type")
+    s = lambda v, n: str(v).strip()[:n]
+    if t == "bullets":
+        items = [s(x, 40) for x in a["items"] if str(x).strip()][:4]
+        return {"type": t, "title": s(a.get("title", ""), 24), "items": items} if len(items) >= 2 else None
+    if t == "icon":
+        return {"type": t, "icon": a.get("icon") if a.get("icon") in ICONS else "star", "label": s(a.get("label", ""), 28)}
+    if t == "stat":
+        return {"type": t, "number": s(a["number"], 12), "label": s(a.get("label", ""), 44)}
+    if t == "steps":
+        items = [s(x, 40) for x in a["items"] if str(x).strip()][:4]
+        return {"type": t, "items": items} if len(items) >= 2 else None
+    if t == "compare":
+        l, r = a["left"], a["right"]
+        return {"type": t, "left": {"title": s(l["title"], 18), "text": s(l["text"], 48)},
+                "right": {"title": s(r["title"], 18), "text": s(r["text"], 48)}}
+    return None
+
+
+# =============== QC (naskah) ===============
+def qc_script(brief, texts):
+    issues, verify = [], []
+    words = sum(len(t.split()) for t in texts)
+    if words > NSEG * 20:
+        issues.append("script too long, shorten each segment")
+    b = ask("""You are a strict fact-checker and quality controller for a short educational video script.
+Title: %s
+Script: %s
+Check factual accuracy, exaggerations, safety for general audiences, and clarity. Return JSON: {"ok":true,"issues":["only real problems"],"verify":["up to 3 specific claims the creator should double-check before posting"]}""" % (
+        brief["title"], json.dumps(texts, ensure_ascii=False)), 900)
+    try:
+        if b.get("ok") is False:
+            issues += [str(x) for x in b.get("issues", [])][:3]
+        verify = [str(x) for x in b.get("verify", [])][:3]
+    except Exception:
+        pass
+    return issues, verify
+
+
+# =============== PEKERJA 4: AUDIO ===============
+def tts_segment(text, idx):
+    mp3, raw, wav = "tmp/s%02d.mp3" % idx, "tmp/s%02d_raw.wav" % idx, "tmp/s%02d.wav" % idx
+    voice, pitch, rate = VOICE
+    for v, pi, ra in ((voice, pitch, rate), VOICES["guy"] if VLANG == "en" else VOICES["ardi"]):
+        for _ in range(2):
+            try:
+                run(["python", "-m", "edge_tts", "--voice", v, "--pitch=" + pi, "--rate=" + ra,
+                     "--text", text, "--write-media", mp3])
+                speech = dur_of(mp3)
+                total = max(speech + 0.30, 3.0)
+                run(["ffmpeg", "-y", "-i", mp3, "-ar", "44100", "-ac", "1", "-af",
+                     "adelay=60,apad=whole_dur=%.3f" % total, "-t", "%.3f" % total, "-c:a", "pcm_s16le", wav])
+                return wav, speech + 0.06, total, True
+            except Exception as e:
+                print("tts failed:", v, type(e).__name__)
+                time.sleep(2)
+    speech = 0.4 * len(text.split()) + 0.4
+    total = max(speech + 0.3, 3.0)
+    silence(wav, total)
+    return wav, speech, total, False
+
+
+def envelope(wav_path, nframes):
+    """Kenyaringan suara per frame video, untuk menggerakkan mulut sesuai suara asli."""
+    try:
+        with wave.open(wav_path, "rb") as w:
+            raw = w.readframes(w.getnframes())
+        data = array.array("h")
+        data.frombytes(raw[: len(raw) // 2 * 2])
+    except Exception:
+        return [0.0] * nframes
+    step = 44100 / FPS
+    vals = []
+    for i in range(nframes):
+        a, b = int(i * step), int((i + 1) * step)
+        seg = data[a:b]
+        vals.append(math.sqrt(sum(x * x for x in seg) / len(seg)) if len(seg) else 0.0)
+    ref = sorted(vals)[int(len(vals) * 0.92)] if vals else 0
+    if ref < 200:
+        return [0.0] * nframes
+    out, cur = [], 0.0
+    for v in vals:
+        tgt = min(1.0, v / (ref * 0.9))
+        cur += (tgt - cur) * (0.6 if tgt > cur else 0.35)
+        out.append(cur)
+    return out
+
+
+# =============== gambar: dasar ===============
+_fonts = {}
+
+
+def F(size):
+    k = int(size)
+    if k not in _fonts:
+        _fonts[k] = ImageFont.truetype(FONT, k)
+    return _fonts[k]
+
+
+def sh(c, k):
+    return tuple(max(0, min(255, int(v * k))) for v in c)
+
+
+def mix(a, b, t):
+    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+def sc(pts):
+    return [(x * S, y * S) for x, y in pts]
+
+
+def ell(cx, cy, rx, ry, n=28):
+    return [(cx + rx * math.cos(6.2832 * i / n), cy + ry * math.sin(6.2832 * i / n)) for i in range(n)]
+
+
+def smooth(pts, it=2):
+    for _ in range(it):
+        out, n = [], len(pts)
+        for i in range(n):
+            a, b = pts[i], pts[(i + 1) % n]
+            out.append((0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1]))
+            out.append((0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1]))
+        pts = out
+    return pts
+
+
+def eob(x):
+    x = min(1.0, max(0.0, x))
+    c1 = 1.5
+    return 1 + (c1 + 1) * (x - 1) ** 3 + c1 * (x - 1) ** 2
+
+
+def eout(x):
+    x = min(1.0, max(0.0, x))
+    return 1 - (1 - x) ** 3
+
+
+def cel(d, pts, col, lw=3.4, outline=True):
+    """Bentuk dengan arsiran: sisi gelap + sisi terang + garis tepi, supaya terasa 3D."""
+    p = sc(pts)
+    xs, ys = [q[0] for q in p], [q[1] for q in p]
+    ext = max(max(xs) - min(xs), max(ys) - min(ys))
+    d.polygon(p, fill=sh(col, 0.76))
+    cx, cy = sum(xs) / len(p), sum(ys) / len(p)
+    k, sft = 0.93, ext * 0.035
+    q = [(cx + (x - cx) * k - sft, cy + (y - cy) * k - sft) for x, y in p]
+    d.polygon(q, fill=col)
+    hl = [(cx + (x - cx) * 0.5 - sft * 3.2, cy + (y - cy) * 0.5 - sft * 3.2) for x, y in p]
+    d.polygon(hl, fill=mix(col, (255, 255, 255), 0.16))
+    if outline:
+        d.line(p + [p[0]], fill=INK, width=max(1, int(lw * S)), joint="curve")
+
+
+def flat(d, pts, col, lw=3.4):
+    p = sc(pts)
+    d.polygon(p, fill=col)
+    d.line(p + [p[0]], fill=INK, width=max(1, int(lw * S)), joint="curve")
+
+
+def limb(d, pts, w, col, lw=3.2):
+    p = sc(pts)
+    wo, wi = (w + 2 * lw) * S, w * S
+    d.line(p, fill=INK, width=int(wo), joint="curve")
+    for x, y in (p[0], p[-1]):
+        d.ellipse([x - wo / 2, y - wo / 2, x + wo / 2, y + wo / 2], fill=INK)
+    dk = sh(col, 0.76)
+    d.line(p, fill=dk, width=int(wi), joint="curve")
+    for x, y in (p[0], p[-1]):
+        d.ellipse([x - wi / 2, y - wi / 2, x + wi / 2, y + wi / 2], fill=dk)
+    q = [(x - wi * 0.12, y - wi * 0.12) for x, y in p]
+    d.line(q, fill=col, width=int(wi * 0.62), joint="curve")
+    for x, y in (q[0], q[-1]):
+        r = wi * 0.31
+        d.ellipse([x - r, y - r, x + r, y + r], fill=col)
+
+
+# =============== tokoh pembawa acara ===============
+HOST = dict(skin=(240, 196, 160), hair=(54, 38, 34), pants=(58, 62, 96))
+
+
+def pose_target(action, t, tseg, ph, side, hostx, board_c, s, wdir=1, wph=0.0):
+    """Target pose. side=+1: tokoh di kiri layar, papan di kanannya."""
+    p = {"yaw": 0.3 * side, "tilt": 0.0, "bob": 0.0, "sq": 0.012 * math.sin(t * 2.3 + ph), "hd": 0.0, "eye": 1.0,
+         "brow": 0.0, "smile": 0.3, "lx": -66 + 4 * math.sin(t * 1.8 + ph), "ly": -128,
+         "rx": 66 + 4 * math.sin(t * 1.8 + ph + 1), "ry": -128, "lp": 0.0, "rp": 0.0,
+         "look": 0.4 * side, "lookup": 0.0, "chin": 0.0}
+    if action == "explain":
+        a = math.sin(t * 3.1 + ph)
+        p.update(yaw=0.35 * side, lx=-80, ly=-204 + 16 * a, rx=80, ry=-204 - 16 * a, smile=0.55, look=0.2 * side)
+        p["tilt"] = 0.5 * math.sin(t * 1.5 + ph)
+    elif action == "point":
+        p.update(yaw=0.85 * side, look=1.0 * side, smile=0.45)
+        sx, sy = side * 42, -122 - 150 + 16
+        tx, ty = (board_c[0] - hostx) / s, (board_c[1] - GY) / s
+        vx, vy = tx - sx, ty - sy
+        dist = math.hypot(vx, vy) or 1.0
+        L = min(168.0, dist * 0.92)
+        hx_, hy_ = sx + vx / dist * L, sy + vy / dist * L + 5 * math.sin(t * 4.5 + ph)
+        if side > 0:
+            p.update(rx=hx_, ry=hy_, rp=1.0, lx=-58, ly=-140)
+        else:
+            p.update(lx=hx_, ly=hy_, lp=1.0, rx=58, ry=-140)
+    elif action == "think":
+        p.update(yaw=0.25 * side, chin=1.0, brow=0.8, lookup=1.0, look=0.7 * side, smile=0.0, hd=4, tilt=-0.5)
+        p.update(rx=side * 22 + 12, ry=-300, lx=-20, ly=-186)
+        if side < 0:
+            p.update(lx=side * 22 - 12, ly=-300, rx=20, ry=-186)
+    elif action == "surprised":
+        p.update(yaw=0.1 * side, lx=-96, ly=-322, rx=96, ry=-322, eye=1.4, brow=1.2, smile=0.0,
+                 bob=-26 * max(0.0, math.sin(min(tseg * 7, 3.1416))))
+    elif action == "celebrate":
+        a = abs(math.sin(t * 7 + ph))
+        p.update(yaw=0.0, lx=-92, ly=-300 - 20 * a, rx=92, ry=-300 - 20 * a, smile=1.0, bob=-8 * a, look=0.0)
+    elif action == "wave":
+        p.update(yaw=0.0, rx=84 + 22 * math.sin(t * 9), ry=-332, lx=-58, ly=-136, smile=1.0, look=0.0)
+    elif action == "walk":
+        p.update(yaw=0.85 * wdir, look=wdir * 1.0, smile=0.4, lx=-60 + 18 * math.sin(wph), ly=-132,
+                 rx=60 - 18 * math.sin(wph), ry=-132, tilt=0.0)
+    return p
+
+
+def draw_host(d, ox, gy, s, P, t, mo, blink):
+    yaw = P["yaw"]
+    ay = abs(yaw)
+    sg = 1 if yaw >= 0 else -1
+    Wd = lambda pts: [(ox + x * s, gy + y * s) for x, y in pts]
+    skin, hair, pants = HOST["skin"], HOST["hair"], HOST["pants"]
+    shirt = T["shirt"]
+    sq, bob = P["sq"], P["bob"]
+    hip = -122 + bob
+    shy = hip - 150 * (1 + sq)
+    hy = shy - 80 + P["hd"]
+    hx = P["tilt"] * 14 + yaw * 8
+    sw = 1 - 0.16 * ay
+
+    def arm(side, hand, pt):
+        shoulder = (side * 46 * sw, shy + 16)
+        elbow = ((shoulder[0] + hand[0]) / 2 + side * 14, (shoulder[1] + hand[1]) / 2 + 18)
+        limb(d, Wd([shoulder, elbow, hand]), 21 * s, shirt)
+        if pt > 0.5:
+            dx, dy = hand[0] - shoulder[0], hand[1] - shoulder[1]
+            n = math.hypot(dx, dy) or 1.0
+            limb(d, Wd([hand, (hand[0] + dx / n * 24, hand[1] + dy / n * 24)]), 8 * s, skin, 2.4)
+        cel(d, Wd(ell(hand[0], hand[1], 12, 12, 14)), skin, 3.0)
+
+    L = (P["lx"], P["ly"], P["lp"])
+    R = (P["rx"], P["ry"], P["rp"])
+    far_side = -sg
+    # lengan sisi jauh dulu (di belakang badan)
+    if far_side < 0:
+        arm(-1, (L[0], L[1]), L[2])
+    else:
+        arm(1, (R[0], R[1]), R[2])
+    # kaki
+    ph, m = P["walkph"], P["walkm"]
+    for sx in (-1, 1):
+        a = ph + (0 if sx < 0 else math.pi)
+        fx = sx * 22 + math.sin(a) * 28 * m
+        fy = -9 - max(0.0, math.cos(a)) * 12 * m
+        hipx = sx * 22
+        knee = ((hipx + fx) / 2 + sg * (8 * m + 3), (hip + fy) / 2)
+        limb(d, Wd([(hipx, hip), knee, (fx, fy)]), 25 * s, pants)
+        cel(d, Wd(ell(fx + sg * 9, fy + 3, 24, 11, 16)), (72, 62, 86), 3.0)
+    # badan
+    torso = smooth([(-52 * sw, shy + 6), (-30 * sw, shy - 4), (30 * sw, shy - 4), (52 * sw, shy + 6),
+                    (46 * sw, hip), (0, hip + 8), (-46 * sw, hip)], 1)
+    cel(d, Wd(torso), shirt)
+    cx0 = yaw * 5
+    flat(d, Wd([(cx0 - 15, shy - 3), (cx0, shy + 26), (cx0 + 15, shy - 3)]), (250, 250, 252), 2.6)
+    flat(d, Wd([(cx0 - 6, shy + 22), (cx0 + 6, shy + 22), (cx0 + 9, shy + 90), (cx0, shy + 106), (cx0 - 9, shy + 90)]),
+         T["accent"], 2.6)
+    # lengan sisi dekat
+    if far_side < 0:
+        arm(1, (R[0], R[1]), R[2])
+    else:
+        arm(-1, (L[0], L[1]), L[2])
+    # leher + telinga + kepala
+    limb(d, Wd([(hx * 0.5, shy - 2), (hx * 0.8, hy + 50)]), 26 * s, skin, 3.0)
+    hw = 64 * (1 - 0.05 * ay)
+    for sx in (-1, 1):
+        if sx == sg and ay >= 0.35:
+            continue
+        cel(d, Wd(ell(hx + sx * (hw + 1), hy + 6, 11, 15, 12)), skin, 3.0)
+    cel(d, Wd(ell(hx, hy, hw, 72)), skin, 3.8)
+    # rambut
+    hs = yaw * 5
+    cap = smooth([(hx + hs - 70, hy + 8), (hx + hs - 68, hy - 42), (hx + hs - 44, hy - 80), (hx + hs + 2, hy - 98),
+                  (hx + hs + 50, hy - 82), (hx + hs + 70, hy - 40), (hx + hs + 72, hy + 8), (hx + hs + 58, hy - 26),
+                  (hx + hs + 34, hy - 48), (hx + hs + 6, hy - 36), (hx + hs - 18, hy - 54), (hx + hs - 44, hy - 40),
+                  (hx + hs - 58, hy - 20)], 1)
+    cel(d, Wd(cap), hair, 3.4)
+    # wajah
+    fx = hx + yaw * 24
+    ey = hy - 2
+    eye = P["eye"]
+    for side_, near in ((sg, True), (-sg, False)):
+        ex = fx + side_ * (29 * (1 - 0.12 * ay) if near else (27 - 12 * ay))
+        w = 15 * eye * (1.0 if near else (1 - 0.42 * ay))
+        if blink:
+            d.line(sc(Wd([(ex - w, ey), (ex + w, ey)])), fill=INK, width=int(4 * s * S))
+        else:
+            cel(d, Wd(ell(ex, ey, w, 17 * eye, 16)), (255, 255, 255), 2.4)
+            px = ex + P["look"] * 5 * (1 if near else 0.7) + yaw * 3
+            py = ey + 1 - P["lookup"] * 6
+            d.polygon(sc(Wd(ell(px, py, w * 0.44, 7.6 * eye, 12))), fill=INK)
+            d.polygon(sc(Wd(ell(px - 2.5, py - 3, 2.2, 2.2, 8))), fill=(255, 255, 255))
+        dirc = 1 if fx > ex else -1
+        by = ey - 27 * eye - 6
+        d.line(sc(Wd([(ex - dirc * w * 0.9, by + 4 * P["brow"]), (ex + dirc * w * 0.9, by - 10 * P["brow"])])),
+               fill=sh(hair, 0.9), width=int(5.5 * s * S))
+        gx, gw = ex, w + 9
+        pts = Wd(ell(gx, ey, gw, 17 * eye + 8, 22))
+        d.line([(x * S, y * S) for x, y in pts] + [(pts[0][0] * S, pts[0][1] * S)],
+               fill=INK, width=int(3.2 * s * S))
+    nx = fx + sg * (6 + 8 * ay)
+    d.line([(x * S, y * S) for x, y in Wd([(nx - 3, hy + 6), (nx + sg * (5 + 9 * ay), hy + 22), (nx - 2, hy + 24)])],
+           fill=INK, width=int(2.8 * s * S), joint="curve")
+    mx, mw = fx * 0.9 + hx * 0.1, 1 - 0.28 * ay
+    my = hy + 42
+    sm = P["smile"]
+    o = min(1.0, mo)
+    if o > 0.1:
+        rx, ry = (12 + 5 * max(0.0, sm)) * mw, 3 + 16 * o
+        cel(d, Wd(ell(mx, my + ry * 0.4, rx, ry, 18)), (130, 44, 60), 2.6)
+        if o > 0.4:
+            d.polygon([(x * S, y * S) for x, y in Wd(ell(mx, my + ry * 0.9, rx * 0.55, ry * 0.4, 12))], fill=(236, 120, 130))
+    else:
+        pts = [(mx + x * mw, my + sm * 9 * (1 - (x / 16.0) ** 2)) for x in range(-16, 17, 4)]
+        d.line([(x * S, y * S) for x, y in Wd(pts)], fill=INK, width=int(3.6 * s * S), joint="curve")
+    # tangan di dagu (pose berpikir) digambar ulang di depan wajah
+    if P["chin"] > 0.5:
+        hand = (P["rx"], P["ry"]) if P["rx"] > 0 and abs(P["ry"] + 300) < 40 else (P["lx"], P["ly"])
+        cel(d, Wd(ell(hand[0], hand[1], 12, 12, 14)), skin, 3.0)
+
+
+# =============== papan edukasi ===============
+PW, PH = 648, 470
+BOARD_C = (360, 160 + PH / 2)
+
+
+def tx(d, xy, text, size, fill, anchor="la", stroke=0, stroke_fill=None):
+    d.text((xy[0] * S, xy[1] * S), text, font=F(size * S), fill=fill, anchor=anchor,
+           stroke_width=int(stroke * S), stroke_fill=stroke_fill)
+
+
+def wrap(text, size, maxw):
+    f = F(size * S)
+    lines, cur = [], ""
+    for w in text.split():
+        test = (cur + " " + w).strip()
+        if f.getlength(test) <= maxw * S:
+            cur = test
+        else:
+            if cur:
+                lines.append(cur)
+            cur = w
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def fit_font(text, size, maxw, minsize=22):
+    while size > minsize and F(size * S).getlength(text) > maxw * S:
+        size -= 3
+    return size
+
+
+def col(c, a):
+    return (c[0], c[1], c[2], int(255 * max(0.0, min(1.0, a))))
+
+
+def rrect(d, box, fill, outline=None, width=0, r=24):
+    d.rounded_rectangle([box[0] * S, box[1] * S, box[2] * S, box[3] * S], radius=r * S, fill=fill,
+                        outline=outline, width=int(width * S))
+
+
+def icon(d, name, cx, cy, r, tt):
+    u = r / 100.0
+    X = lambda x: cx + x * u
+    Y = lambda y: cy + y * u
+    a, b = T["accent"], T["accent2"]
+    ew = max(2.0, 4.2 * u)
+
+    def circ(x, y, rad, fill, w=1):
+        d.ellipse([X(x - rad) * S, Y(y - rad) * S, X(x + rad) * S, Y(y + rad) * S], fill=fill, outline=INK,
+                  width=int(ew * S * w))
+
+    def poly(pts, fill, w=1):
+        p = [(X(x) * S, Y(y) * S) for x, y in pts]
+        d.polygon(p, fill=fill)
+        d.line(p + [p[0]], fill=INK, width=int(ew * S * w), joint="curve")
+
+    def line(pts, w=5, colr=INK):
+        d.line([(X(x) * S, Y(y) * S) for x, y in pts], fill=colr, width=int(w * u * S), joint="curve")
+
+    if name == "lightbulb":
+        for i in range(7):
+            ang = -math.pi + i * math.pi / 6
+            k = 1 + 0.12 * math.sin(tt * 6 + i)
+            line([(math.cos(ang) * 78, -22 + math.sin(ang) * 78), (math.cos(ang) * 98 * k, -22 + math.sin(ang) * 98 * k)], 7, a)
+        circ(0, -22, 54, (255, 216, 84))
+        poly([(-24, 28), (24, 28), (22, 70), (-22, 70)], (170, 172, 196))
+        line([(-22, 44), (22, 44)], 4)
+        line([(-14, -10), (0, 24), (14, -10)], 5)
+    elif name == "brain":
+        circ(-28, -10, 46, (255, 170, 196))
+        circ(28, -10, 46, (255, 170, 196))
+        circ(0, 26, 40, (255, 170, 196))
+        line([(-30, -40), (-10, -20), (-34, 0)], 5)
+        line([(30, -44), (12, -22), (34, 2)], 5)
+        line([(-14, 16), (0, 30), (16, 18)], 5)
+    elif name == "globe":
+        circ(0, 0, 74, (84, 160, 240))
+        poly([(-40, -30), (-10, -48), (4, -20), (-20, 6), (-44, -2)], (96, 200, 120), 0.7)
+        poly([(14, 4), (46, -6), (54, 30), (28, 50), (10, 30)], (96, 200, 120), 0.7)
+        d.ellipse([X(-30) * S, Y(-74) * S, X(30) * S, Y(74) * S], outline=INK, width=int(ew * 0.8 * S))
+        line([(-74, 0), (74, 0)], 4)
+    elif name == "clock":
+        circ(0, 0, 74, (255, 255, 255))
+        for i in range(12):
+            ang = i * math.pi / 6
+            line([(math.cos(ang) * 58, math.sin(ang) * 58), (math.cos(ang) * 68, math.sin(ang) * 68)], 5)
+        ma, ha = tt * 2.4 - math.pi / 2, tt * 0.2 - math.pi / 2
+        line([(0, 0), (math.cos(ma) * 54, math.sin(ma) * 54)], 6, a)
+        line([(0, 0), (math.cos(ha) * 34, math.sin(ha) * 34)], 8, INK)
+        circ(0, 0, 7, INK)
+    elif name == "atom":
+        for k in range(3):
+            ang = k * math.pi / 3
+            pts = []
+            for i in range(40):
+                th = 6.2832 * i / 40
+                x, y = 78 * math.cos(th), 28 * math.sin(th)
+                pts.append((x * math.cos(ang) - y * math.sin(ang), x * math.sin(ang) + y * math.cos(ang)))
+            line(pts + [pts[0]], 5, b)
+            th = tt * 3 + k * 2
+            x, y = 78 * math.cos(th), 28 * math.sin(th)
+            circ(x * math.cos(ang) - y * math.sin(ang), x * math.sin(ang) + y * math.cos(ang), 9, a, 0.7)
+        circ(0, 0, 16, a)
+    elif name == "book":
+        poly([(-84, -44), (-4, -34), (-4, 60), (-84, 50)], (255, 255, 255))
+        poly([(84, -44), (4, -34), (4, 60), (84, 50)], (255, 255, 255))
+        poly([(-90, 50), (0, 66), (90, 50), (90, 64), (0, 80), (-90, 64)], a)
+        for i in range(3):
+            line([(-70, -16 + i * 18), (-20, -10 + i * 18)], 4)
+            line([(70, -16 + i * 18), (20, -10 + i * 18)], 4)
+    elif name == "gear":
+        pts = []
+        for i in range(16):
+            ang = i * math.pi / 8 + tt * 0.8
+            rr_ = 78 if i % 2 == 0 else 58
+            pts.append((rr_ * math.cos(ang), rr_ * math.sin(ang)))
+        poly(pts, (150, 160, 190))
+        circ(0, 0, 26, T["panel"])
+    elif name == "heart":
+        k = 1 + 0.07 * math.sin(tt * 7)
+        pts = []
+        for i in range(48):
+            th = 6.2832 * i / 48
+            pts.append((16 * math.sin(th) ** 3 * 4.8 * k, -(13 * math.cos(th) - 5 * math.cos(2 * th) - 2 * math.cos(3 * th) - math.cos(4 * th)) * 4.8 * k + 8))
+        poly(pts, (255, 84, 110))
+        line([(-34, -26), (-20, -40)], 7, (255, 255, 255))
+    elif name == "rocket":
+        fl = 18 * (1 + 0.3 * math.sin(tt * 22))
+        poly([(-18, 56), (0, 56 + 40 + fl), (18, 56)], (255, 170, 60))
+        poly([(0, -90), (30, -30), (30, 56), (-30, 56), (-30, -30)], (240, 244, 252))
+        poly([(-30, 10), (-58, 56), (-30, 56)], a)
+        poly([(30, 10), (58, 56), (30, 56)], a)
+        circ(0, -20, 15, (130, 200, 255))
+    elif name == "magnifier":
+        line([(30, 30), (78, 78)], 20, (120, 80, 60))
+        circ(-12, -12, 54, (200, 232, 255))
+        line([(-40, -24), (-26, -40)], 7, (255, 255, 255))
+    elif name == "chart":
+        base = 70
+        for i, hgt in enumerate((40, 80, 120, 160)):
+            hh = hgt * min(1.0, tt * 2.2 - i * 0.25 + 0.1) if tt * 2.2 - i * 0.25 + 0.1 > 0 else 0
+            poly([(-80 + i * 42, base), (-80 + i * 42, base - hh), (-46 + i * 42, base - hh), (-46 + i * 42, base)],
+                 a if i % 2 == 0 else b)
+        line([(-92, base), (92, base)], 6)
+    elif name == "question":
+        circ(0, 0, 76, b)
+        d.text((X(0) * S, Y(6) * S), "?", font=F(int(150 * u) * S), fill=(255, 255, 255), anchor="mm",
+               stroke_width=int(5 * u * S), stroke_fill=INK)
+    elif name == "check":
+        circ(0, 0, 76, (92, 200, 120))
+        line([(-34, 2), (-8, 30), (38, -26)], 16, (255, 255, 255))
+    else:  # star
+        pts = []
+        for i in range(10):
+            ang = -math.pi / 2 + i * math.pi / 5 + math.sin(tt * 3) * 0.08
+            rr_ = 84 if i % 2 == 0 else 38
+            pts.append((rr_ * math.cos(ang), rr_ * math.sin(ang)))
+        poly(pts, (255, 214, 70))
+
+
+def panel(aid, tp, dur):
+    img = Image.new("RGBA", (PW * S, PH * S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    rrect(d, [10, 14, PW - 2, PH - 2], col(T["shadow"], 0.45), r=34)
+    rrect(d, [0, 0, PW - 14, PH - 14], T["panel"], T["edge"], 6, 34)
+    W2, H2 = PW - 14, PH - 14
+    ink, acc, acc2 = T["text"], T["accent"], T["accent2"]
+    ty = aid["type"]
+    if ty == "bullets":
+        tx(d, (40, 30), aid["title"].upper(), fit_font(aid["title"].upper(), 44, W2 - 80), acc)
+        d.rectangle([40 * S, 92 * S, 190 * S, 99 * S], fill=acc2)
+        n = len(aid["items"])
+        for i, it in enumerate(aid["items"]):
+            r = eout((tp - (0.3 + i * dur * 0.55 / n)) / 0.35)
+            if r <= 0:
+                continue
+            y = 124 + i * (300 / n)
+            xo = (1 - r) * 40
+            lines = wrap(it, 34, W2 - 130)[:2]
+            sz = 34 if len(lines) == 1 else 28
+            lines = wrap(it, sz, W2 - 130)[:2]
+            d.ellipse([(48 + xo) * S, (y + 8) * S, (82 + xo) * S, (y + 42) * S], fill=col(acc2, r), outline=col(INK, r), width=3 * S)
+            for j, ln in enumerate(lines):
+                tx(d, (104 + xo, y + 4 + j * 38), ln, sz, col(ink, r))
+    elif ty == "icon":
+        k = eob(tp / 0.5)
+        cy = 205
+        d.ellipse([(W2 / 2 - 150 * k) * S, (cy - 150 * k) * S, (W2 / 2 + 150 * k) * S, (cy + 150 * k) * S],
+                  fill=col(mix(T["panel"], acc, 0.18), 1))
+        icon(d, aid["icon"], W2 / 2, cy, 112 * k, tp)
+        if aid["label"]:
+            lab = aid["label"].upper()
+            tx(d, (W2 / 2, 392), lab, fit_font(lab, 50, W2 - 60), ink, "mm")
+    elif ty == "stat":
+        num = aid["number"]
+        m = re.match(r"^([\d][\d,\.]*)(.*)$", num)
+        shown = num
+        if m:
+            try:
+                val = float(m.group(1).replace(",", ""))
+                prog = eout(tp / 0.9)
+                cur = val * prog
+                txt = ("%d" % round(cur)) if val == int(val) else ("%.1f" % cur)
+                shown = txt + m.group(2)
+            except ValueError:
+                pass
+        k = eob(tp / 0.45)
+        sz = fit_font(num, 170, W2 - 70, 60)
+        tx(d, (W2 / 2, 170), shown, int(sz * (0.7 + 0.3 * k)), acc, "mm", 6, INK if T is not THEMES["chalk"] else (20, 30, 26))
+        d.rectangle([(W2 / 2 - 120) * S, 262 * S, (W2 / 2 + 120) * S, 270 * S], fill=acc2)
+        for j, ln in enumerate(wrap(aid["label"], 38, W2 - 80)[:3]):
+            tx(d, (W2 / 2, 310 + j * 48), ln, 38, ink, "mm")
+    elif ty == "steps":
+        n = len(aid["items"])
+        gap = 330 / n
+        for i, it in enumerate(aid["items"]):
+            r = eout((tp - (0.3 + i * dur * 0.55 / n)) / 0.35)
+            y = 64 + i * gap + 30
+            if i < n - 1:
+                d.line([(70 * S, (y + 30) * S), (70 * S, (y + gap - 30) * S)], fill=col(acc2, min(1.0, r)), width=6 * S)
+            if r <= 0:
+                continue
+            d.ellipse([40 * S, (y - 30) * S, 100 * S, (y + 30) * S], fill=col(acc, r), outline=col(INK, r), width=4 * S)
+            tx(d, (70, y), str(i + 1), 36, col((255, 255, 255), r), "mm")
+            lines = wrap(it, 34, W2 - 190)[:2]
+            sz = 34 if len(lines) == 1 else 28
+            lines = wrap(it, sz, W2 - 190)[:2]
+            for j, ln in enumerate(lines):
+                tx(d, (126 + (1 - r) * 40, y - (len(lines) * 17) + j * 36 + 6), ln, sz, col(ink, r))
+    elif ty == "compare":
+        cw = (W2 - 90) / 2
+        for side_, key, cc in ((0, "left", acc2), (1, "right", acc)):
+            x0 = 30 + side_ * (cw + 30)
+            r = eout((tp - (0.25 + side_ * dur * 0.3)) / 0.4)
+            if r <= 0:
+                continue
+            yo = (1 - r) * 30
+            rrect(d, [x0, 50 + yo, x0 + cw, 400 + yo], col(mix(T["panel"], cc, 0.12), r), col(cc, r), 5, 26)
+            rrect(d, [x0, 50 + yo, x0 + cw, 120 + yo], col(cc, r), None, 0, 26)
+            t_ = aid[key]["title"].upper()
+            tx(d, (x0 + cw / 2, 85 + yo), t_, fit_font(t_, 36, cw - 20), col((255, 255, 255), r), "mm")
+            for j, ln in enumerate(wrap(aid[key]["text"], 30, cw - 36)[:5]):
+                tx(d, (x0 + cw / 2, 170 + yo + j * 40), ln, 30, col(ink, r), "mm")
+        d.ellipse([(W2 / 2 - 30) * S, 205 * S, (W2 / 2 + 30) * S, 265 * S], fill=T["panel"], outline=INK, width=4 * S)
+        tx(d, (W2 / 2, 235), "VS", 26, INK, "mm")
+    return img
+
+
+# =============== latar ===============
+def make_bg():
+    img = Image.new("RGB", (W * S, H * S), T["top"])
+    d = ImageDraw.Draw(img)
+    fy = 940
+    for i in range(fy * S):
+        d.line([(0, i), (W * S, i)], fill=mix(T["top"], T["bot"], i / (fy * S)))
+    rnd = random.Random(7)
+    for _ in range(14):
+        x, y, r = rnd.randint(0, W), rnd.randint(40, 900), rnd.randint(30, 110)
+        c = mix(T["bot"], T["panel"], 0.25)
+        d.ellipse([(x - r) * S, (y - r) * S, (x + r) * S, (y + r) * S], fill=c)
+    d.rectangle([0, fy * S, W * S, H * S], fill=T["floor"])
+    for i in range(8):
+        y = fy + 20 + i * i * 4 + i * 20
+        d.line([(0, y * S), (W * S, y * S)], fill=sh(T["floor"], 0.9), width=2 * S)
+    d.line([(0, fy * S), (W * S, fy * S)], fill=INK, width=4 * S)
+    # rak buku kiri dan tanaman kanan
+    for side_ in (0, 1):
+        x0 = 6 if side_ == 0 else 584
+        rrect(d, [x0, 690, x0 + 130, fy], sh(T["panel"], 0.96) if THEME_KEY != "neon" else (44, 38, 90), INK, 4, 10)
+        for row in range(3):
+            y0 = 700 + row * 78
+            xx = x0 + 10
+            for k in range(6):
+                bw = rnd.randint(12, 20)
+                bh = rnd.randint(40, 66)
+                c = rnd.choice([T["accent"], T["accent2"], mix(T["accent"], T["accent2"], 0.5), sh(T["accent2"], 0.7)])
+                d.rectangle([xx * S, (y0 + 70 - bh) * S, (xx + bw) * S, (y0 + 70) * S], fill=c, outline=INK, width=2 * S)
+                xx += bw + 3
+    noise = Image.effect_noise((W * S, H * S), 22).point(lambda v: min(255, 248 + (v - 128) // 12)).convert("RGB")
+    return ImageChops.multiply(img, noise)
+
+
+# =============== caption & overlay ===============
+def word_timing(text, speech):
+    words = text.split()
+    wts = [len(w) + 2 + (4 if w[-1] in ".,?!;:" else 0) for w in words]
+    tot = float(sum(wts)) or 1.0
+    t0, span = 0.06, max(0.5, speech - 0.06)
+    out, acc = [], 0.0
+    for w, wt in zip(words, wts):
+        out.append((w, t0 + acc / tot * span, t0 + (acc + wt) / tot * span))
+        acc += wt
+    chunks, cur = [], []
+    for i, (w, a, b) in enumerate(out):
+        cur.append(i)
+        if len(cur) == 3 or w[-1] in ".,?!;:":
+            chunks.append(cur)
+            cur = []
+    if cur:
+        chunks.append(cur)
+    return out, chunks
+
+
+def draw_caption(img, words, size=64):
+    d = ImageDraw.Draw(img)
+    f = ImageFont.truetype(FONT, size)
+    sp = f.getlength(" ")
+    while sum(f.getlength(w) for w, _ in words) + sp * (len(words) - 1) > W - 60 and size > 34:
+        size -= 4
+        f = ImageFont.truetype(FONT, size)
+        sp = f.getlength(" ")
+    total = sum(f.getlength(w) for w, _ in words) + sp * (len(words) - 1)
+    x, y = (W - total) / 2, 1090
+    for w, active in words:
+        d.text((x, y), w, font=f, fill=(255, 226, 90) if active else (255, 255, 255), stroke_width=8, stroke_fill=(0, 0, 0))
+        x += f.getlength(w) + sp
+
+
+def draw_top(img, title, prog):
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([36, 46, W - 36, 110], radius=32, fill=T["accent"], outline=INK, width=4)
+    lum = sum(T["accent"])
+    tc = INK if lum > 520 else (255, 255, 255)
+    size = 34
+    f = ImageFont.truetype(FONT, size)
+    while f.getlength(title) > W - 120 and size > 20:
+        size -= 2
+        f = ImageFont.truetype(FONT, size)
+    d.text((W / 2, 78), title, font=f, fill=tc, anchor="mm")
+    d.rounded_rectangle([36, 122, W - 36, 132], radius=5, fill=mix(T["bot"], (0, 0, 0), 0.18))
+    if prog > 0.01:
+        d.rounded_rectangle([36, 122, 36 + (W - 72) * prog, 132], radius=5, fill=T["accent2"])
+
+
+def tg_send(text, kb=None):
+    print(text, flush=True)
+    tok, cid = os.environ.get("TELEGRAM_TOKEN"), os.environ.get("CHAT_ID")
+    if not tok or not cid:
+        return
+    try:
+        body = {"chat_id": cid, "text": text}
+        if kb:
+            body["reply_markup"] = kb
+        req = urllib.request.Request("https://api.telegram.org/bot%s/sendMessage" % tok, json.dumps(body).encode(),
+                                     {"Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=20)
+    except Exception as e:
+        print("send failed:", type(e).__name__)
+
+
+def send_plan(title, texts, verify):
+    lines = "\n".join("%d. %s" % (i + 1, t) for i, t in enumerate(texts))
+    msg = "📝 Story draft\n📌 Topic: %s\n🎞 Title: %s\n🌐 Language: %s\n🎙 Voice: %s\n🎨 Theme: %s\n⏱ Length: %ds\n\nScript:\n%s\n" % (
+        TOPIC, title, VLANG.upper(), VOICE_KEY, THEME_KEY, LENGTH, lines)
+    if verify:
+        msg += "\n🔎 Double-check: " + "; ".join(verify)[:300] + "\n"
+    msg += "\nDo you approve this story?"
+    kb = {"inline_keyboard": [
+        [{"text": "✅ Approve & produce", "callback_data": "ap"}],
+        [{"text": "🔄 New angle", "callback_data": "rw:angle"}, {"text": "😂 Funnier", "callback_data": "rw:funny"}],
+        [{"text": "🧒 Simpler", "callback_data": "rw:simple"}, {"text": "🔬 More detail", "callback_data": "rw:detail"}],
+        [{"text": "❌ Cancel", "callback_data": "x"}]]}
+    tg_send(msg[:4000], kb)
+
+
+IDEAS_FALLBACK = ["How does the immune system learn?", "Why do we get deja vu?", "How do airplanes stay in the air?",
+                  "What really happens when you sleep?", "How does compound interest work?", "Why is the ocean salty?"]
+
+
+def send_ideas():
+    b = ask("""You are the Creative Director of an educational short-video studio. Suggest 6 fresh, specific video topics for: %s
+Rules: each topic is a curiosity-sparking question or title in %s, max 12 words, accurate, explainable in under a minute, aimed at TikTok viewers, and clearly different from each other%s.
+Return JSON: {"ideas":["..."]}""" % (TOPIC, LNAME, (" and different from these: " + AVOID) if AVOID else ""), 900)
+    ideas = []
+    try:
+        ideas = [re.sub(r"\s+", " ", str(x)).strip()[:110] for x in b["ideas"] if str(x).strip()][:6]
+    except Exception:
+        pass
+    note = ""
+    if not ideas:
+        ideas = IDEAS_FALLBACK
+        note = "\n(No AI key is working, so these are generic ideas. Add GEMINI_API_KEY for fresh ones.)"
+    lines = "\n".join("%d. %s" % (i + 1, t) for i, t in enumerate(ideas))
+    msg = "💡 Fresh topic ideas\n🔎 Based on: %s\n\n%s%s\n\nTap one to build your video, or just type any topic you like." % (TOPIC[:100], lines, note)
+    rows = [[{"text": "%d. %s" % (i + 1, t[:52]), "callback_data": "pk:%d" % i}] for i, t in enumerate(ideas)]
+    rows.append([{"text": "🔄 More ideas", "callback_data": "mi"}, {"text": "⬅️ Menu", "callback_data": "home"}])
+    tg_send(msg[:4000], {"inline_keyboard": rows})
+
+
+# =============== ORKESTRASI ===============
+def main():
+    for dname in ("tmp", "frames"):
+        os.makedirs(dname, exist_ok=True)
+        for f in os.listdir(dname):
+            os.remove(os.path.join(dname, f))
+    if MODE == "ideas":
+        send_ideas()
+        return
+    notify("🎬 Archyierk: topic received - \"%s\". The crew is on it." % TOPIC)
+
+    verify, caption = [], None
+    if MODE == "render" and PRESET_SCRIPT:
+        title = PRESET_TITLE or TOPIC[:48]
+        notify("✅ Story approved. Storyboard and animation are starting.")
+        shots = storyboard({"title": title}, PRESET_SCRIPT)
+        notify("🎞 Storyboard ready: board visuals and host actions chosen.")
+    else:
+        brief = director(TOPIC)
+        texts = writer(brief) if brief["ai"] else None
+        if texts is None:
+            notify("⚠️ No working AI key found (set ANTHROPIC_API_KEY or GEMINI_API_KEY). Using the built-in sample lesson.")
+            title = SAMPLE["title"]
+            texts = [x["text"] for x in SAMPLE["segments"]]
+            shots = [dict(x) for x in SAMPLE["segments"]]
+            caption = SAMPLE["caption"]
+        else:
+            title = brief["title"]
+            notify("🎯 Director: \"%s\". 📝 Writer: %d segments done." % (title, len(texts)))
+            issues, verify = qc_script(brief, texts)
+            if issues:
+                notify("🔍 QC asked for a rewrite: " + "; ".join(issues)[:280])
+                texts = writer(brief, "; ".join(issues)) or texts
+            shots = None
+        if MODE == "plan":
+            send_plan(title, texts, verify)
+            return
+        if shots is None:
+            shots = storyboard(brief, texts)
+            notify("🎞 Storyboard ready: board visuals and host actions chosen.")
+
+    # ----- audio -----
+    segs = []
+    for i, sh_ in enumerate(shots):
+        wav, speech, total, ok = tts_segment(sh_["text"], i)
+        segs.append(dict(sh_, wav=wav, speech=speech, dur=total, kind="seg"))
+        if i == 0 and not ok:
+            notify("⚠️ Voice engine unavailable, rendering without narration.")
+    outro_label = "Follow untuk lainnya" if VLANG == "id" else "Follow for more"
+    silence("tmp/outro.wav", 2.4)
+    segs.append(dict(text="", aid={"type": "icon", "icon": "star", "label": outro_label}, action="wave",
+                     wav="tmp/outro.wav", speech=0.0, dur=2.4, kind="outro"))
+    notify("🎧 Audio: one narrator voice recorded (%s)." % VOICE[0])
+
+    with open("tmp/list.txt", "w") as fh:
+        for sg in segs:
+            fh.write("file '%s'\n" % os.path.abspath(sg["wav"]))
+    run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "tmp/list.txt", "-c:a", "pcm_s16le", "tmp/voice.wav"])
+    total_s = sum(sg["dur"] for sg in segs)
+    nframes = int(round(total_s * FPS))
+    env = envelope("tmp/voice.wav", nframes + 2)
+
+    # ----- animasi -----
+    bg = make_bg()
+    starts, acc = [], 0.0
+    for sg in segs:
+        starts.append(acc)
+        acc += sg["dur"]
+        if sg["kind"] == "seg":
+            sg["words"], sg["chunks"] = word_timing(sg["text"], sg["speech"])
+    s_host = 0.94
+    LEFT, RIGHT = 190.0, 530.0
+    hostx, walkph = -170.0, 0.0
+    st = None
+    vignette = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    vd = ImageDraw.Draw(vignette)
+    for i in range(14):
+        vd.rectangle([i * 6, i * 6, W - i * 6, H - i * 6], outline=(0, 0, 0, max(0, 14 - i)), width=6)
+    phase = 1.7
+    for g in range(nframes):
+        t = g / FPS
+        k = max(j for j in range(len(segs)) if starts[j] <= t + 1e-9)
+        sg = segs[k]
+        tseg = t - starts[k]
+        side = 1 if (k // 2) % 2 == 0 else -1
+        if sg["kind"] == "outro":
+            side = 1
+        tx_ = LEFT if side > 0 else RIGHT
+        dx = tx_ - hostx
+        moving = abs(dx) > 8
+        if moving:
+            hostx += max(-15.0, min(15.0, dx * 0.13))
+        action = "walk" if moving else sg["action"]
+        tgt = pose_target(action, t, tseg, phase, side, hostx, BOARD_C, s_host, 1 if dx > 0 else -1, walkph)
+        tgt["walkm"] = 1.0 if moving else 0.0
+        if st is None:
+            st = dict(tgt)
+            st["walkph"] = 0.0
+        for key in tgt:
+            st[key] += (tgt[key] - st[key]) * 0.3
+        if st["walkm"] > 0.05:
+            walkph += 0.5 * st["walkm"]
+        st["walkph"] = walkph
+        speaking = sg["kind"] == "seg" and tseg < sg["speech"]
+        mo = env[g] if speaking else 0.0
+        if speaking and mo == 0.0:
+            mo = 0.5 + 0.5 * math.sin(t * 11)
+        if speaking:
+            st["hd"] += 2.2 * math.sin(t * 9) * min(1.0, mo)
+        if action == "surprised" and not moving:
+            st["eye"] = max(st["eye"], 1.3)
+        blink = ((t + 1.3) % 3.7) < 0.13
+
+        hi = bg.copy()
+        # papan
+        pn = panel(sg["aid"], tseg, sg["dur"])
+        kk = max(0.35, eob(tseg / 0.4))
+        if kk < 0.999 or kk > 1.001:
+            pn = pn.resize((int(PW * S * kk), int(PH * S * kk)), Image.BILINEAR)
+        px = int((BOARD_C[0] * S - pn.width / 2))
+        py = int((BOARD_C[1] * S - pn.height / 2))
+        hi.paste(pn, (px, py), pn)
+        d = ImageDraw.Draw(hi)
+        # bayangan + tokoh
+        sh_pts = [(x * S, y * S) for x, y in ell(hostx, GY + 6, 78 * s_host, 13, 24)]
+        d.polygon(sh_pts, fill=T["shadow"])
+        draw_host(d, hostx, GY, s_host, st, t, mo, blink)
+
+        # kamera
+        z = 1.02 + 0.035 * (tseg / sg["dur"]) + 0.012 * math.sin(t * 0.7)
+        camx = W / 2 + (hostx - W / 2) * 0.05
+        bw, bh = W * S / z, H * S / z
+        left = min(max(camx * S - bw / 2, 0), W * S - bw)
+        top = min(max(H * S / 2 - bh / 2, 0), H * S - bh)
+        img = hi.resize((W, H), Image.LANCZOS, box=(left, top, left + bw, top + bh)).convert("RGBA")
+        img = Image.alpha_composite(img, vignette).convert("RGB")
+        draw_top(img, title, t / total_s)
+        if speaking:
+            for ch in sg["chunks"]:
+                a0, b0 = sg["words"][ch[0]][1], sg["words"][ch[-1]][2]
+                if a0 - 0.02 <= tseg <= b0 + 0.25:
+                    draw_caption(img, [(sg["words"][i][0], sg["words"][i][1] <= tseg < sg["words"][i][2]) for i in ch])
+                    break
+        img.save("frames/%05d.jpg" % g, quality=90)
+    notify("🖌 Animator: %d frames drawn (%.0f seconds)." % (nframes, total_s))
+
+    run(["ffmpeg", "-y", "-framerate", str(FPS), "-i", "frames/%05d.jpg", "-i", "tmp/voice.wav", "-c:v", "libx264",
+         "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-shortest", "-movflags", "+faststart", "out.mp4"])
+
+    # ----- QC video -----
+    vdur = dur_of("out.mp4")
+    mb = os.path.getsize("out.mp4") / 1e6
+    probs = []
+    if vdur < 15:
+        probs.append("very short (%.0fs)" % vdur)
+    if vdur > 90:
+        probs.append("long (%.0fs)" % vdur)
+    if mb > 49:
+        probs.append("%.0f MB is over the Telegram limit" % mb)
+    notify("✅ QC: %.0fs video, %.1f MB. %s" % (vdur, mb, ("Notes: " + ", ".join(probs)) if probs else "Passed."))
+    if verify:
+        notify("🔎 Fact-check before posting:\n- " + "\n- ".join(verify))
+
+    # ----- publisher -----
+    tags = None
+    if caption is None:
+        cp = ask("""You are the TikTok Publisher. Write a caption for an educational short video titled "%s" in %s.
+Return JSON: {"caption":"one or two sentences that make people curious","hashtags":["#...","#...","#...","#...","#..."]}""" % (
+            title, LNAME), 500)
+        try:
+            caption = str(cp["caption"]) + "\n\n" + " ".join(str(h) for h in cp["hashtags"][:6])
+        except Exception:
+            caption = "Follow for more quick lessons! #learnontiktok #education #fyp"
+    with open("caption.txt", "w") as fh:
+        fh.write(title + "\n\n" + caption)
+    notify("📦 Publisher: video and caption ready, sending now.")
+
+
+if __name__ == "__main__":
+    main()

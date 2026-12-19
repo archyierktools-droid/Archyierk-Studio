@@ -3,8 +3,20 @@ on:
   workflow_dispatch:
     inputs:
       idea:
-        description: Ide animasi
+        description: Topic
         required: true
+      lang:
+        description: Language (en or id)
+        default: en
+      voice:
+        description: Voice (guy, andrew, ryan)
+        default: guy
+      theme:
+        description: Theme (board, chalk, neon, sunset)
+        default: board
+      length:
+        description: Length in seconds
+        default: "45"
 jobs:
   render:
     runs-on: ubuntu-latest
@@ -18,16 +30,25 @@ jobs:
       - name: Render
         env:
           IDEA: ${{ github.event.inputs.idea }}
-          SHOTS: "4"
+          VLANG: ${{ github.event.inputs.lang }}
+          VOICE: ${{ github.event.inputs.voice }}
+          THEME: ${{ github.event.inputs.theme }}
+          LENGTH: ${{ github.event.inputs.length }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          FAL_KEY: ${{ secrets.FAL_KEY }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
-        run: python "archyierk-1.py"
-      - name: Kirim video ke Telegram
+        run: python studio.py
+      - name: Send video to Telegram
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
         run: |
           curl -s -F chat_id="$CHAT_ID" -F video=@out.mp4 -F "caption=<caption.txt" "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendVideo"
+      - name: Report failure
+        if: failure()
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+        run: |
+          curl -s "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendMessage" -d chat_id="$CHAT_ID" --data-urlencode "text=Production failed. Open the Actions tab on GitHub to see the error."

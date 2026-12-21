@@ -9,12 +9,14 @@ on:
         default: en
       voice:
         default: guy
-      theme:
-        default: board
+      stage:
+        default: studio
       length:
         default: "45"
+      hostcfg:
+        default: "m,suit,2,2,short,1"
       mode:
-        description: full, plan or render
+        description: full, plan, render, ideas or preview
         default: full
       title:
         default: ""
@@ -26,21 +28,26 @@ on:
         default: ""
 jobs:
   render:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
-      - name: Install
+      - name: Install tools
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-dejavu-core
           pip install pillow edge-tts
+      - name: Install Blender
+        if: github.event.inputs.mode == 'full' || github.event.inputs.mode == 'render' || github.event.inputs.mode == 'preview'
+        run: sudo apt-get install -y blender
       - name: Run studio
         env:
           IDEA: ${{ github.event.inputs.idea }}
           VLANG: ${{ github.event.inputs.lang }}
           VOICE: ${{ github.event.inputs.voice }}
-          THEME: ${{ github.event.inputs.theme }}
+          STAGE: ${{ github.event.inputs.stage }}
           LENGTH: ${{ github.event.inputs.length }}
+          HOSTCFG: ${{ github.event.inputs.hostcfg }}
           MODE: ${{ github.event.inputs.mode }}
           TITLE: ${{ github.event.inputs.title }}
           SCRIPT: ${{ github.event.inputs.script }}
@@ -51,13 +58,20 @@ jobs:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
         run: python studio.py
-      - name: Send video to Telegram
+      - name: Send video
         if: hashFiles('out.mp4') != ''
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
         run: |
           curl -s -F chat_id="$CHAT_ID" -F video=@out.mp4 -F "caption=<caption.txt" "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendVideo"
+      - name: Send host preview
+        if: hashFiles('preview.jpg') != ''
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+        run: |
+          curl -s -F chat_id="$CHAT_ID" -F photo=@preview.jpg -F "caption=Your host preview" "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendPhoto"
       - name: Report failure
         if: failure()
         env:

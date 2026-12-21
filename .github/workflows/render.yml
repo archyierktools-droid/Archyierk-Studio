@@ -61,18 +61,18 @@ jobs:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
         run: |
-          curl -s -F chat_id="$CHAT_ID" -F video=@out.mp4 -F "caption=<caption.txt" "https://telegram.org"
+          curl -s -F chat_id="$CHAT_ID" -F video=@out.mp4 -F "caption=<caption.txt" "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendVideo"
       - name: Send host preview
         if: hashFiles('preview.jpg') != ''
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
         run: |
-          curl -s -F chat_id="$CHAT_ID" -F photo=@preview.jpg -F "caption=Your host preview" "https://telegram.org"
+          curl -s -F chat_id="$CHAT_ID" -F photo=@preview.jpg -F "caption=Your 3D Host Preview" "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendPhoto"
       - name: Report failure
         if: failure()
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
         run: |
-          curl -s "https://telegram.org" -d chat_id="$CHAT_ID" --data-urlencode "text=Production failed. Open the Actions tab on GitHub to see the error."
+          curl -s "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage" -d chat_id="$CHAT_ID" --data-urlencode "text=Production failed. Open the Actions tab on GitHub to see the error."

@@ -35,11 +35,8 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-dejavu-core
+          sudo apt-get install -y ffmpeg fonts-dejavu-core blender
           pip install pillow edge-tts
-      - name: Install Blender
-        if: github.event.inputs.mode == 'full' || github.event.inputs.mode == 'render' || github.event.inputs.mode == 'preview'
-        run: sudo apt-get install -y blender
       - name: Run studio
         env:
           IDEA: ${{ github.event.inputs.idea }}
@@ -64,18 +61,18 @@ jobs:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
         run: |
-          curl -s -F chat_id="$CHAT_ID" -F video=@out.mp4 -F "caption=<caption.txt" "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendVideo"
+          curl -s -F chat_id="$CHAT_ID" -F video=@out.mp4 -F "caption=<caption.txt" "https://telegram.org"
       - name: Send host preview
         if: hashFiles('preview.jpg') != ''
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
         run: |
-          curl -s -F chat_id="$CHAT_ID" -F photo=@preview.jpg -F "caption=Your host preview" "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendPhoto"
+          curl -s -F chat_id="$CHAT_ID" -F photo=@preview.jpg -F "caption=Your host preview" "https://telegram.org"
       - name: Report failure
         if: failure()
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
         run: |
-          curl -s "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendMessage" -d chat_id="$CHAT_ID" --data-urlencode "text=Production failed. Open the Actions tab on GitHub to see the error."
+          curl -s "https://telegram.org" -d chat_id="$CHAT_ID" --data-urlencode "text=Production failed. Open the Actions tab on GitHub to see the error."
